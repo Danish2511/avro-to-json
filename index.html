@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Avro to JSON Converter</title>
+<style>
+:root{--bg:#f3f6f8;--fg:#14232e;--box:#fff;--line:#b9c7d1;--accent:#0b6e75;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#101a21;--fg:#e6eef3;--box:#18262f;--line:#3a505f;--accent:#5cc8cf;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:24px 16px}
+label{display:block;margin:14px 0 4px}
+textarea,input[type=url],pre{box-sizing:border-box;width:100%;background:var(--box);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:10px;font:14px ui-monospace,monospace}
+button{margin:14px 8px 0 0;padding:8px 14px;border:1px solid var(--accent);border-radius:6px;background:var(--box);color:var(--fg);cursor:pointer}
+#go{background:var(--accent);color:var(--bg)}
+button:disabled{opacity:.5}
+pre{max-height:420px;overflow:auto}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+<h1>Avro to JSON Converter</h1>
+<p>Upload a file or paste data, then convert. Your input is sent to this app’s server for conversion.</p>
+<label><input type="radio" name="mode" value="upload" checked> Upload file</label>
+<label><input type="radio" name="mode" value="paste"> Paste Avro data</label>
+<div id="upBox"><label for="file">Avro file (up to 3 MB)</label><input type="file" id="file" accept=".avro,.bin,.dat,.json"></div>
+<div id="pasteBox" hidden><label for="paste">Avro-JSON, base64 or hex</label><textarea id="paste" rows="10"></textarea></div>
+<label for="schema">Schema (.avsc), needed for Kafka/Confluent or raw Avro</label><input type="file" id="schema" accept=".avsc,.json">
+<label for="registry">Or a public Schema Registry URL</label><input type="url" id="registry">
+<button id="go">Convert to JSON</button><button id="clear">Clear all</button>
+<p id="status" role="status"></p>
+<div id="result" hidden>
+<pre id="out" tabindex="0"></pre>
+<button id="copy">Copy</button><button id="download">Download JSON</button>
+</div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const mode = () => document.querySelector("[name=mode]:checked").value;
+let json = "", name = "converted.json";
+
+function reset() { json = ""; $("result").hidden = true; $("status").textContent = ""; }
+document.querySelectorAll("[name=mode]").forEach(r => r.onchange = () => {
+  $("upBox").hidden = mode() !== "upload";
+  $("pasteBox").hidden = mode() !== "paste";
+  $("file").value = $("paste").value = "";
+  reset();
+});
+$("clear").onclick = () => { ["file", "paste", "schema", "registry"].forEach(i => $(i).value = ""); reset(); };
+
+const base64 = file => new Promise((ok, fail) => {
+  const r = new FileReader();
+  r.onload = () => ok(r.result.split(",")[1] || "");
+  r.onerror = () => fail(new Error("Could not read the file."));
+  r.readAsDataURL(file);
+});
+
+$("go").onclick = async () => {
+  reset();
+  $("go").disabled = true;
+  try {
+    const body = { registryUrl: $("registry").value };
+    if (mode() === "upload") {
+      const f = $("file").files[0];
+      if (!f) throw new Error("Choose a file first.");
+      if (f.size > 3e6) throw new Error("File is larger than 3 MB.");
+      body.file = await base64(f);
+      name = f.name.replace(/\.[^.]*$/, "") + ".json";
+    } else {
+      if (!$("paste").value.trim()) throw new Error("Paste some data first.");
+      body.paste = $("paste").value;
+      name = "pasted_avro.json";
+    }
+    const s = $("schema").files[0];
+    if (s) body.schema = await s.text();
+    $("status").textContent = "Converting…";
+    const res = await fetch("/api/convert", { method: "POST", body: JSON.stringify(body) });
+    // Keep the server text as is, so large long values keep every digit.
+    const text = await res.text();
+    if (!res.ok) {
+      let msg = "Server error " + res.status;
+      try { msg = JSON.parse(text).error || msg; } catch {}
+      throw new Error(msg);
+    }
+    json = text;
+    $("out").textContent = text;
+    $("result").hidden = false;
+    $("status").textContent = "Converted. Detected format: " + res.headers.get("X-Avro-Format");
+  } catch (e) {
+    $("status").textContent = "Conversion failed: " + e.message;
+  } finally {
+    $("go").disabled = false;
+  }
+};
+$("copy").onclick = () => navigator.clipboard.writeText(json)
+  .then(() => $("status").textContent = "Copied.", () => $("status").textContent = "Copy failed.");
+$("download").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+</script>
+</body>
+</html>
